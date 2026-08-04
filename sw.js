@@ -3,7 +3,7 @@
    Stratégie : cache-first pour la coquille, network-first pour
    les ressources externes (fonts).
    ============================================================ */
-const CACHE_VERSION = 'ma-grossesse-v7';
+const CACHE_VERSION = 'ma-grossesse-v8';
 const CORE_ASSETS = [
   './',
   './index.html',
