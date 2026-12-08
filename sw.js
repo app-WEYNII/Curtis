@@ -1,92 +1,39 @@
-/* ============================================================
-   Service Worker — Ma Grossesse
-   Stratégie : cache-first pour la coquille, network-first pour
-   les ressources externes (fonts).
-   ============================================================ */
-const CACHE_VERSION = 'ma-grossesse-v8';
-const CORE_ASSETS = [
-  './',
-  './index.html',
-  './manifest.json',
-  './icon-192.png',
-  './icon-512.png',
-  './apple-touch-icon.png'
-];
+// Service worker réseau d'abord : toutes les requêtes same-origin passent par le réseau,
+// le cache ne sert qu'hors ligne. Une mise à jour poussée sur GitHub arrive à la prochaine ouverture.
+// VERSION sert seulement à nettoyer les anciens caches : plus besoin de l'incrémenter pour qu'une mise à jour arrive.
+const VERSION = 'v9';
+const PREFIX = 'ma-grossesse-';
+const CACHE = PREFIX + VERSION;
+const PRECACHE = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
-self.addEventListener('install', event => {
-  event.waitUntil(
-    caches.open(CACHE_VERSION).then(cache => {
-      // addAll échoue en bloc si une seule ressource manque, donc on fait du best-effort
-      return Promise.all(
-        CORE_ASSETS.map(url =>
-          cache.add(url).catch(err => console.warn('[SW] skip', url, err))
-        )
-      );
-    }).then(() => self.skipWaiting())
-  );
+self.addEventListener('install', e => {
+  e.waitUntil((async () => {
+    const c = await caches.open(CACHE);
+    await Promise.allSettled(PRECACHE.map(u => c.add(u)));
+    await self.skipWaiting();
+  })());
 });
 
-self.addEventListener('activate', event => {
-  event.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(
-        keys
-          .filter(k => k !== CACHE_VERSION)
-          .map(k => caches.delete(k))
-      ))
-      .then(() => self.clients.claim())
-  );
+self.addEventListener('activate', e => {
+  e.waitUntil((async () => {
+    const keys = await caches.keys();
+    // Toutes les PWA partagent l'origine app-weynii.github.io (donc le même Cache Storage) :
+    // on ne purge que les caches de CETTE app, jamais ceux des autres.
+    await Promise.all(keys.filter(k => k.startsWith(PREFIX) && k !== CACHE).map(k => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener('fetch', event => {
-  const { request } = event;
-
-  // On ne cache que les GET
-  if (request.method !== 'GET') return;
-
-  const url = new URL(request.url);
-
-  // Stratégie 1 : navigation HTML → cache-first avec fallback réseau
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      caches.match('./index.html').then(cached =>
-        cached || fetch(request).catch(() =>
-          caches.match('./').then(c => c || new Response('Hors ligne', { status: 503 }))
-        )
-      )
-    );
-    return;
-  }
-
-  // Stratégie 2 : assets de l'app → cache-first
-  if (url.origin === location.origin) {
-    event.respondWith(
-      caches.match(request).then(cached => {
-        if (cached) return cached;
-        return fetch(request).then(response => {
-          // Cache à la volée les ressources de l'origine
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_VERSION).then(c => c.put(request, copy));
-          }
-          return response;
-        }).catch(() => cached);
-      })
-    );
-    return;
-  }
-
-  // Stratégie 3 : ressources externes (Google Fonts) → network-first avec fallback cache
-  if (url.host.includes('fonts.googleapis.com') || url.host.includes('fonts.gstatic.com')) {
-    event.respondWith(
-      fetch(request).then(response => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE_VERSION).then(c => c.put(request, copy));
-        }
-        return response;
-      }).catch(() => caches.match(request))
-    );
-    return;
-  }
+self.addEventListener('fetch', e => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  if (new URL(req.url).origin !== self.location.origin) return; // CDN, polices, API : réseau direct
+  const nav = req.mode === 'navigate';
+  // cache: 'no-cache' revalide auprès du serveur (sinon GitHub Pages laisse le navigateur garder ~10 min).
+  // Une requête navigate ne peut pas être recréée avec des options : on passe par son URL.
+  const net = nav ? fetch(req.url, { cache: 'no-cache' }) : fetch(req, { cache: 'no-cache' });
+  e.respondWith(net.then(r => {
+    if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(nav ? './index.html' : req, copy)); }
+    return r;
+  }).catch(() => caches.match(nav ? './index.html' : req)));
 });
